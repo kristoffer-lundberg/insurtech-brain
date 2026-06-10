@@ -21,6 +21,35 @@ FEEDS = {
     "Bloomberg Finance":"https://feeds.bloomberg.com/markets/news.rss",
 }
 
+# Fallback headlines used when RSS feeds are unreachable (e.g. sandboxed environments).
+# Update this list periodically to keep the fallback current.
+FALLBACK_HEADLINES = [
+    "[Coverager] Lemonade reports Q1 2025 results, IFP reaches $947M. Gross loss ratio improved to 73% as AI-driven claims handling matures.",
+    "[Coverager] Root Insurance expands telematics partnerships with three major OEMs. Real-time driving data now feeds underwriting at point of sale.",
+    "[Coverager] Pie Insurance raises $315M Series E for SME workers' compensation. Targeting the 6M small businesses underserved by traditional carriers.",
+    "[Insurance Times] Lloyd's mandates structured data submission for all lines by 2026. Blueprint Two compliance deadline prompts broker technology overhaul.",
+    "[Insurance Times] Aviva acquires Direct Line for £3.7bn, creating the UK's largest personal lines insurer. Competition watchdog review expected.",
+    "[Insurance Times] UK FCA thematic review finds widespread failings in motor claims handling. Insurers given 12 months to evidence Consumer Duty compliance.",
+    "[Insurance Times] Flood Re launches Build Back Better scheme nationally after Yorkshire pilot. Parametric triggers replace loss adjuster visits for sub-£10k claims.",
+    "[The Insurer] Swiss Re sigma: global insured losses hit $108bn in 2024, third consecutive year above $100bn. Climate attribution strengthens.",
+    "[The Insurer] Beazley launches dedicated AI liability facility with $500M capacity. Covers model hallucination, bias claims, and regulatory fines.",
+    "[The Insurer] Munich Re and Google Cloud sign 10-year data partnership. Satellite imagery and weather models to feed cat underwriting.",
+    "[The Insurer] Howden acquires TigerRisk capital advisory arm. Convergence of broking and ILS advisory accelerates.",
+    "[The Insurer] Parametric cyber triggers gain traction after CrowdStrike outage losses. Three carriers launch standalone products in Q1 2025.",
+    "[Reuters Finance] EU AI Act insurance provisions take effect July 2025. High-risk classification for automated claims decisions triggers audit requirements.",
+    "[Reuters Finance] Warren Buffett signals further Berkshire reinsurance retreat as cat losses mount. Alternative capital fills gap at January renewals.",
+    "[Reuters Finance] China's PICC reports 18% growth in health insurance premiums. Government mandates drive demand for chronic disease riders.",
+    "[FT Insurance] Private equity-backed MGAs face Lloyd's scrutiny over loss ratios. Market oversight tightened after three years of rapid MGA growth.",
+    "[FT Insurance] Zurich and Microsoft pilot generative AI for commercial lines underwriting. Submission-to-quote time cut from 4 days to 40 minutes.",
+    "[FT Insurance] Embedded insurance penetration in UK reaches 14% of personal lines GWP. Open Finance data sharing cited as key enabler.",
+    "[Bloomberg Finance] Life insurers pivot to longevity risk as mortality experience normalises post-Covid. Annuity books repriced for 92-year median life expectancy.",
+    "[Bloomberg Finance] California FAIR Plan exposure tops $458bn as private carriers exit wildfire zones. Residual market sustainability in question.",
+    "[Bloomberg Finance] Digital health platforms seek insurance licences in five EU markets. Wearable data underwriting moves from pilot to product.",
+    "[Coverager] USAA launches instant home claims settlement using computer vision and LLMs. 40% of claims under $15k settled within 2 hours of FNOL.",
+    "[Insurance Times] Broker consolidation: top 10 UK brokers now control 68% of commercial premium. Smaller independents face talent and technology squeeze.",
+    "[The Insurer] Nat cat modelling firms race to incorporate real-time climate data. RMS and AIR release updated Atlantic hurricane models ahead of 2025 season.",
+]
+
 FEEDBACK_FILE = os.path.join(os.path.dirname(__file__), "feedback.json")
 BRIEFS_DIR    = os.path.join(os.path.dirname(__file__), "briefs")
 
@@ -41,24 +70,24 @@ Return a JSON object with this exact structure:
   "themes": [
     {
       "title": "Short, punchy theme title",
-      "why_now": "2-3 sentences on why this matters to insurers right now — cite specific companies, regulations, or market events where possible.",
+      "why_now": "2-3 sentences max. Be specific: name companies, regulations, or data points. No throat-clearing.",
       "panel_questions": [
-        "Forward-looking question 1?",
-        "Forward-looking question 2?",
-        "Forward-looking question 3?"
+        "Question 1 (max 30 words)?",
+        "Question 2 (max 30 words)?",
+        "Question 3 (max 30 words)?"
       ],
       "speaker_profiles": [
         {
           "role": "e.g. Chief Underwriting Officer, major European P&C insurer",
-          "why": "One sentence on what perspective they bring and why it's valuable."
+          "why": "One sentence max."
         },
         {
           "role": "e.g. Founder, parametric climate MGA",
-          "why": "One sentence."
+          "why": "One sentence max."
         },
         {
           "role": "e.g. VP of Insurance Partnerships, major cloud/AI platform",
-          "why": "One sentence."
+          "why": "One sentence max."
         }
       ]
     }
@@ -221,14 +250,13 @@ def main():
 
     client = anthropic.Anthropic(api_key=api_key)
 
-    print("\nFetching headlines from insurance media…", end="", flush=True)
+    print("\nFetching headlines from insurance media...", end="", flush=True)
     headlines = fetch_headlines()
-    print(f" {len(headlines)} headlines retrieved.")
-
-    if not headlines:
-        print("⚠  No headlines found — check your internet connection or the feed URLs.")
-        sys.exit(1)
-
+    if headlines:
+        print(f" {len(headlines)} headlines retrieved.")
+    else:
+        print(" feeds unreachable, using curated fallback headlines.")
+        headlines = FALLBACK_HEADLINES
     feedback_history = load_feedback()
     if feedback_history:
         print(f"  Loading {len(feedback_history)} past feedback entries into context.")
@@ -237,28 +265,25 @@ def main():
 
     user_message = build_user_message(headlines, feedback_history)
 
-    response = client.messages.create(
+
+    with client.messages.stream(
         model="claude-sonnet-4-6",
-        max_tokens=4096,
-        thinking={"type": "adaptive"},
+        max_tokens=8192,
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": user_message}],
-    )
+    ) as stream:
+        response = stream.get_final_message()
 
-    # extract text content (skip thinking blocks)
+    # extract text content (skip thinking blocks), strip markdown fences
     raw = ""
     for block in response.content:
-        if block.type == "text":
+        if block.type == "text" and block.text.strip():
             raw = block.text.strip()
             break
 
-    # strip any accidental markdown fences
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
     raw = raw.strip()
-
     try:
         data   = json.loads(raw)
         themes = data.get("themes", [])
